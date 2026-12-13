@@ -1,18 +1,21 @@
 import { COURSE_META, LESSONS } from '../data/lessons.js';
-import { FLASHCARDS, QUIZ_QUESTIONS, GLOSSARY_ITEMS } from '../data/study.js';
+import { FLASHCARDS, GLOSSARY_ITEMS } from '../data/study.js';
+import { EXAM_META, EXAM_VARIANTS } from '../data/exams.js';
 import { renderLab } from './labs.js';
 
 const STORAGE_KEYS = {
   completed: 'se_course_completed_v1',
   knownCards: 'se_course_known_cards_v1',
+  examAnswers: 'se_course_exam_answers_v1',
   theme: 'se_course_theme_v1',
 };
 
 const state = {
-  view: 'overview', // overview | lesson | flashcards | quiz | glossary
+  view: 'overview', // overview | lesson | flashcards | exam | glossary
   lessonId: '01',
   completed: loadSet(STORAGE_KEYS.completed),
   knownCards: loadSet(STORAGE_KEYS.knownCards),
+  examAnswers: loadObj(STORAGE_KEYS.examAnswers), // { v0: { 'v0-q01': 0 }, ... }
   sidebarOpen: false,
   searchOpen: false,
   searchQuery: '',
@@ -22,12 +25,12 @@ const state = {
   fcDeck: [...FLASHCARDS],
   fcIndex: 0,
   fcFlipped: false,
-  // Quiz state
-  quizFilter: 'all',
-  quizItems: [...QUIZ_QUESTIONS],
-  quizIndex: 0,
-  quizAnswers: {}, // id -> pickedOptionIdx
-  quizDone: false,
+  // Exam state
+  examVariantId: 'v1',
+  examSection: 'mcq', // mcq | writing
+  examLayout: 'list', // list | single
+  examFilter: 'all', // all | unanswered | wrong
+  examSingleIdx: 0,
   // Glossary state
   glossaryCategory: 'all',
   glossaryQuery: '',
@@ -50,6 +53,24 @@ function saveSet(key, set) {
   }
 }
 
+function loadObj(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveObj(key, obj) {
+  try {
+    localStorage.setItem(key, JSON.stringify(obj));
+  } catch {
+    // ignore
+  }
+}
+
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -60,6 +81,33 @@ function escapeHtml(str) {
 
 function getLesson(id) {
   return LESSONS.find((l) => l.id === id) || LESSONS[0];
+}
+
+function getExamVariant(id) {
+  return EXAM_VARIANTS.find((v) => v.id === id) || EXAM_VARIANTS[0];
+}
+
+function getVariantAnswers(variantId) {
+  if (!state.examAnswers[variantId] || typeof state.examAnswers[variantId] !== 'object') {
+    state.examAnswers[variantId] = {};
+  }
+  return state.examAnswers[variantId];
+}
+
+function computeVariantStats(variant) {
+  const answers = getVariantAnswers(variant.id);
+  let answered = 0;
+  let correct = 0;
+  let wrong = 0;
+  for (const q of variant.mcq) {
+    if (answers[q.id] !== undefined) {
+      answered++;
+      if (answers[q.id] === q.correct) correct++;
+      else wrong++;
+    }
+  }
+  const points = (correct * EXAM_META.pointsPerMcq).toFixed(1);
+  return { answered, correct, wrong, total: variant.mcq.length, points };
 }
 
 // Theme management
@@ -107,17 +155,37 @@ function parseHash() {
       return;
     }
   }
-  if (['flashcards', 'quiz', 'glossary'].includes(hash)) {
+  if (hash === 'exam') {
+    state.view = 'exam';
+    return;
+  }
+  if (hash.startsWith('exam/')) {
+    const vid = hash.slice('exam/'.length);
+    if (EXAM_VARIANTS.some((v) => v.id === vid)) {
+      state.view = 'exam';
+      state.examVariantId = vid;
+      return;
+    }
+  }
+  if (['flashcards', 'glossary'].includes(hash)) {
     state.view = hash;
     return;
   }
   state.view = 'overview';
 }
 
-function navigate(view, lessonId = null, scrollTop = true) {
+function navigate(view, param = null, scrollTop = true) {
   state.view = view;
-  if (lessonId) state.lessonId = lessonId;
-  const targetHash = view === 'lesson' ? `#lesson/${state.lessonId}` : `#${view}`;
+  let targetHash = `#${view}`;
+  if (view === 'lesson') {
+    if (param) state.lessonId = param;
+    targetHash = `#lesson/${state.lessonId}`;
+  } else if (view === 'exam') {
+    if (param && EXAM_VARIANTS.some((v) => v.id === param)) {
+      state.examVariantId = param;
+    }
+    targetHash = `#exam/${state.examVariantId}`;
+  }
   if (window.location.hash !== targetHash) {
     history.pushState(null, '', targetHash);
   }
@@ -158,6 +226,10 @@ function renderSidebar() {
       <button type="button" class="nav-link${state.view === 'overview' ? ' is-active' : ''}" data-nav-view="overview">
         <span class="nav-code">—</span>
         <span class="nav-text">Содержание курса</span>
+      </button>
+      <button type="button" class="nav-link${state.view === 'exam' ? ' is-active' : ''}" data-nav-view="exam">
+        <span class="nav-code">EX</span>
+        <span class="nav-text">Варианты экзамена (0–3)</span>
       </button>
     </div>
   `;
@@ -207,7 +279,7 @@ function renderMain() {
   if (state.view === 'overview') renderOverview(main);
   else if (state.view === 'lesson') renderLesson(main);
   else if (state.view === 'flashcards') renderFlashcards(main);
-  else if (state.view === 'quiz') renderQuiz(main);
+  else if (state.view === 'exam') renderExam(main);
   else if (state.view === 'glossary') renderGlossary(main);
 }
 
@@ -265,8 +337,8 @@ function renderOverview(main) {
           <button type="button" class="btn-primary" id="continue-btn">
             ${doneCount > 0 && doneCount < total ? `Продолжить · Lesson ${nextUnread.code}` : `Открыть Lesson ${nextUnread.code}`}
           </button>
+          <button type="button" class="btn-secondary" data-jump-mode="exam">Экзамен (4 варианта)</button>
           <button type="button" class="btn-secondary" data-jump-mode="flashcards">Карточки (${FLASHCARDS.length})</button>
-          <button type="button" class="btn-secondary" data-jump-mode="quiz">Самопроверка (${QUIZ_QUESTIONS.length})</button>
           <button type="button" class="btn-secondary" data-jump-mode="glossary">Глоссарий</button>
         </div>
       </header>
@@ -277,12 +349,12 @@ function renderOverview(main) {
           <strong class="stat-v mono-inline">${doneCount} / ${total}</strong>
         </div>
         <div class="stat-cell">
-          <span class="stat-k">Знакомых карточек</span>
-          <strong class="stat-v mono-inline">${state.knownCards.size} / ${FLASHCARDS.length}</strong>
+          <span class="stat-k">Варианты экзамена</span>
+          <strong class="stat-v mono-inline">${EXAM_VARIANTS.length} × ${EXAM_META.mcqCount}</strong>
         </div>
         <div class="stat-cell">
-          <span class="stat-k">Вопросов в тесте</span>
-          <strong class="stat-v mono-inline">${QUIZ_QUESTIONS.length}</strong>
+          <span class="stat-k">Знакомых карточек</span>
+          <strong class="stat-v mono-inline">${state.knownCards.size} / ${FLASHCARDS.length}</strong>
         </div>
         <div class="stat-cell">
           <span class="stat-k">Поиск по курсу</span>
@@ -356,7 +428,6 @@ function renderLesson(main) {
     .join('');
 
   const lessonCards = FLASHCARDS.filter((c) => c.lessonId === lesson.id);
-  const lessonQuiz = QUIZ_QUESTIONS.filter((q) => q.lessonId === lesson.id);
 
   main.innerHTML = `
     <article class="page-wrap">
@@ -404,25 +475,17 @@ function renderLesson(main) {
 
       <div class="sections-stack">${sectionsHtml}</div>
 
-      ${
-        lessonCards.length || lessonQuiz.length
-          ? `<div class="lesson-practice-bar">
-              <span class="mono-muted">Закрепить Lesson ${lesson.code}:</span>
-              <div class="inline-nav">
-                ${
-                  lessonCards.length
-                    ? `<button type="button" class="btn-secondary btn-sm" id="lesson-cards-btn">Карточки урока (${lessonCards.length})</button>`
-                    : ''
-                }
-                ${
-                  lessonQuiz.length
-                    ? `<button type="button" class="btn-secondary btn-sm" id="lesson-quiz-btn">Вопросы урока (${lessonQuiz.length})</button>`
-                    : ''
-                }
-              </div>
-            </div>`
-          : ''
-      }
+      <div class="lesson-practice-bar">
+        <span class="mono-muted">Закрепить материал:</span>
+        <div class="inline-nav">
+          ${
+            lessonCards.length
+              ? `<button type="button" class="btn-secondary btn-sm" id="lesson-cards-btn">Карточки урока (${lessonCards.length})</button>`
+              : ''
+          }
+          <button type="button" class="btn-secondary btn-sm" id="lesson-exam-btn">Перейти к экзамену →</button>
+        </div>
+      </div>
 
       <nav class="pager" aria-label="Навигация по урокам">
         ${
@@ -439,16 +502,15 @@ function renderLesson(main) {
                 <span class="pager-dir">Следующий →</span>
                 <strong class="pager-title">${next.code} · ${escapeHtml(next.shortTitle)}</strong>
               </button>`
-            : `<button type="button" class="pager-btn is-next" id="go-final-quiz">
+            : `<button type="button" class="pager-btn is-next" id="go-final-exam">
                 <span class="pager-dir">Финал →</span>
-                <strong class="pager-title">Пройти итоговый тест</strong>
+                <strong class="pager-title">Пройти варианты экзамена</strong>
               </button>`
         }
       </nav>
     </article>
   `;
 
-  // Mount per-lesson interactive lab
   const labContainer = main.querySelector('#lesson-lab');
   renderLab(lesson.labId, labContainer);
 
@@ -476,25 +538,14 @@ function renderLesson(main) {
       navigate('flashcards');
     });
   }
-  const lqBtn = main.querySelector('#lesson-quiz-btn');
-  if (lqBtn) {
-    lqBtn.addEventListener('click', () => {
-      state.quizFilter = `lesson:${lesson.id}`;
-      resetQuiz();
-      navigate('quiz');
-    });
-  }
+  main.querySelector('#lesson-exam-btn').addEventListener('click', () => navigate('exam'));
 
   main.querySelectorAll('[data-go]').forEach((b) =>
     b.addEventListener('click', () => navigate('lesson', b.dataset.go))
   );
-  const fq = main.querySelector('#go-final-quiz');
-  if (fq) {
-    fq.addEventListener('click', () => {
-      state.quizFilter = 'all';
-      resetQuiz();
-      navigate('quiz');
-    });
+  const fe = main.querySelector('#go-final-exam');
+  if (fe) {
+    fe.addEventListener('click', () => navigate('exam'));
   }
 }
 
@@ -670,200 +721,360 @@ function renderFlashcards(main) {
   }
 }
 
-// 4. Quiz Page
-function resetQuiz(onlyWrong = false) {
-  let base = [...QUIZ_QUESTIONS];
-  if (onlyWrong) {
-    base = state.quizItems.filter((q) => state.quizAnswers[q.id] !== q.correct);
-  } else if (state.quizFilter === 'part-1') {
-    base = base.filter((q) => q.part === 'part-1');
-  } else if (state.quizFilter === 'part-2') {
-    base = base.filter((q) => q.part === 'part-2');
-  } else if (state.quizFilter.startsWith('lesson:')) {
-    const lid = state.quizFilter.slice(7);
-    base = base.filter((q) => q.lessonId === lid);
-  }
-  state.quizItems = base;
-  state.quizIndex = 0;
-  state.quizAnswers = {};
-  state.quizDone = false;
+// 4. Exam Variants Page (Variant 0 + Variants 1, 2, 3)
+function renderExamQuestionCard(q, picked) {
+  const hasAnswered = picked !== undefined;
+  const isRight = hasAnswered && picked === q.correct;
+  const lessonCode = getLesson(q.lessonId).code;
+  const correctLetter = String.fromCharCode(65 + q.correct);
+
+  return `
+    <div class="exam-q-card${hasAnswered ? (isRight ? ' is-answered-ok' : ' is-answered-err') : ''}" data-q-card="${q.id}">
+      <div class="exam-q-head">
+        <span class="mono-inline exam-q-num">${String(q.num).padStart(2, '0')} / ${EXAM_META.mcqCount}</span>
+        <div class="exam-q-meta">
+          ${q.slide ? `<span class="mono-muted">${escapeHtml(q.slide)}</span>` : ''}
+          <button type="button" class="crumb-link mono-inline" data-open-lesson="${q.lessonId}">Lesson ${lessonCode} →</button>
+        </div>
+      </div>
+
+      <h3 class="exam-q-title">${escapeHtml(q.question)}</h3>
+
+      <div class="quiz-options">
+        ${q.options
+          .map((opt, idx) => {
+            let cls = 'quiz-opt';
+            let mark = '';
+            if (hasAnswered) {
+              if (idx === q.correct) {
+                cls += ' is-correct';
+                mark = '<span class="opt-status mono-inline">✓</span>';
+              } else if (idx === picked) {
+                cls += ' is-wrong';
+                mark = '<span class="opt-status mono-inline">×</span>';
+              }
+            }
+            return `
+              <button type="button" class="${cls}" data-exam-opt="${q.id}" data-opt-idx="${idx}" ${hasAnswered ? 'disabled' : ''}>
+                <span class="opt-letter mono-inline">${String.fromCharCode(65 + idx)}</span>
+                <span class="opt-text">${escapeHtml(opt)}</span>
+                ${mark}
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+
+      ${
+        hasAnswered
+          ? `<div class="lab-feedback ${isRight ? 'is-ok' : 'is-err'}">
+              <strong>${isRight ? 'Верно.' : `Неверно · Правильный ответ: ${correctLetter}.`}</strong> ${escapeHtml(q.explanation)}
+            </div>`
+          : ''
+      }
+    </div>
+  `;
 }
 
-function renderQuiz(main) {
-  const items = state.quizItems;
-  const isLessonScoped = state.quizFilter.startsWith('lesson:');
-  const scopedCode = isLessonScoped ? getLesson(state.quizFilter.slice(7)).code : null;
+function renderExam(main) {
+  const variant = getExamVariant(state.examVariantId);
+  const answers = getVariantAnswers(variant.id);
+  const stats = computeVariantStats(variant);
 
-  const filters = [
-    { id: 'all', label: `Весь курс (${QUIZ_QUESTIONS.length})` },
-    { id: 'part-1', label: 'Часть I' },
-    { id: 'part-2', label: 'Часть II' },
-  ];
-  if (isLessonScoped) filters.push({ id: state.quizFilter, label: `Lesson ${scopedCode}` });
-
-  const answeredCount = Object.keys(state.quizAnswers).length;
-  const correctCount = items.filter((q) => state.quizAnswers[q.id] === q.correct).length;
-
-  let bodyHtml = '';
-  if (state.quizDone) {
-    const pct = Math.round((correctCount / Math.max(items.length, 1)) * 100);
-    const wrongCount = items.length - correctCount;
-    bodyHtml = `
-      <div class="quiz-result">
-        <span class="eyebrow">Результат самопроверки</span>
-        <div class="result-score mono-inline">${correctCount} / ${items.length} <span class="mono-muted">(${pct}%)</span></div>
-        <div class="quiz-review-list">
-          ${items
-            .map((q, i) => {
-              const ok = state.quizAnswers[q.id] === q.correct;
-              return `
-                <div class="review-row ${ok ? 'is-ok' : 'is-err'}">
-                  <div class="lab-row-between">
-                    <span class="mono-inline">${ok ? '✓' : '×'} Вопрос ${i + 1}</span>
-                    <button type="button" class="crumb-link mono-inline" data-open-lesson="${q.lessonId}">Lesson ${getLesson(q.lessonId).code} →</button>
-                  </div>
-                  <p class="review-q">${escapeHtml(q.question)}</p>
-                  <p class="review-exp">${escapeHtml(q.explanation)}</p>
-                </div>
-              `;
-            })
-            .join('')}
+  const variantCardsHtml = EXAM_VARIANTS.map((v) => {
+    const st = computeVariantStats(v);
+    const active = v.id === variant.id;
+    return `
+      <button type="button" class="variant-card${active ? ' is-active' : ''}" data-select-variant="${v.id}">
+        <div class="variant-card-top">
+          <strong class="mono-inline">${escapeHtml(v.code)}</strong>
+          <span class="variant-badge">${escapeHtml(v.badge)}</span>
         </div>
-        <div class="overview-actions">
-          <button type="button" class="btn-primary" id="quiz-restart">Пройти заново</button>
-          ${
-            wrongCount > 0
-              ? `<button type="button" class="btn-secondary" id="quiz-retry-wrong">Разобрать ошибки (${wrongCount})</button>`
-              : ''
-          }
+        <div class="variant-card-stats mono-muted">
+          ${st.answered > 0 ? `${st.answered}/${st.total} · ${st.points} б.` : `${st.total} тестов · 16 письм.`}
         </div>
+      </button>
+    `;
+  }).join('');
+
+  let contentHtml = '';
+
+  if (state.examSection === 'writing') {
+    contentHtml = `
+      <div class="exam-writing-intro">
+        <span class="eyebrow">Writing Part · 16 questions × 1 point = 16 points</span>
+        <p class="doc-lead">Письменная часть в точном формате экзамена КБТУ. Сначала сформулируй ответ самостоятельно, затем открой эталонный ответ для самопроверки.</p>
+      </div>
+      <div class="writing-list">
+        ${variant.writing
+          .map(
+            (w) => `
+          <div class="writing-card">
+            <div class="exam-q-head">
+              <span class="mono-inline exam-q-num">Q${String(w.num).padStart(2, '0')}</span>
+              <div class="exam-q-meta">
+                ${w.slide ? `<span class="mono-muted">${escapeHtml(w.slide)}</span>` : ''}
+                <button type="button" class="crumb-link mono-inline" data-open-lesson="${w.lessonId}">Lesson ${getLesson(w.lessonId).code} →</button>
+              </div>
+            </div>
+            <h3 class="exam-q-title">${escapeHtml(w.question)}</h3>
+            <details class="writing-answer">
+              <summary>Показать эталонный ответ</summary>
+              <p>${escapeHtml(w.modelAnswer)}</p>
+            </details>
+          </div>
+        `
+          )
+          .join('')}
       </div>
     `;
   } else {
-    const q = items[state.quizIndex];
-    const picked = state.quizAnswers[q.id];
-    const hasAnswered = picked !== undefined;
-    bodyHtml = `
-      <div class="quiz-card">
-        <div class="lab-row-between">
-          <span class="mono-muted">Вопрос ${state.quizIndex + 1} / ${items.length} · Верно: ${correctCount}/${answeredCount}</span>
-          <button type="button" class="crumb-link mono-inline" data-open-lesson="${q.lessonId}">Lesson ${getLesson(q.lessonId).code} →</button>
-        </div>
-        <div class="bar-track" style="margin: 12px 0 20px;">
-          <div class="bar-fill is-accent" style="width: ${((state.quizIndex + 1) / items.length) * 100}%"></div>
-        </div>
-        <h2 class="quiz-question">${escapeHtml(q.question)}</h2>
-        <div class="quiz-options">
-          ${q.options
-            .map((opt, idx) => {
-              let cls = 'quiz-opt';
-              if (hasAnswered) {
-                if (idx === q.correct) cls += ' is-correct';
-                else if (idx === picked) cls += ' is-wrong';
-              }
-              return `
-                <button type="button" class="${cls}" data-opt="${idx}" ${hasAnswered ? 'disabled' : ''}>
-                  <span class="opt-letter mono-inline">${String.fromCharCode(65 + idx)}</span>
-                  <span>${escapeHtml(opt)}</span>
-                </button>
-              `;
-            })
-            .join('')}
+    const filteredQuestions = variant.mcq.filter((q) => {
+      const picked = answers[q.id];
+      if (state.examFilter === 'unanswered') return picked === undefined;
+      if (state.examFilter === 'wrong') return picked !== undefined && picked !== q.correct;
+      return true;
+    });
+
+    const filterRowHtml = `
+      <div class="exam-controls-bar">
+        <div class="seg-control">
+          <button type="button" class="seg-btn${state.examLayout === 'list' ? ' is-active' : ''}" data-exam-layout="list">Списком (60)</button>
+          <button type="button" class="seg-btn${state.examLayout === 'single' ? ' is-active' : ''}" data-exam-layout="single">По одному</button>
         </div>
         ${
-          hasAnswered
-            ? `<div class="lab-feedback ${picked === q.correct ? 'is-ok' : 'is-err'}">
-                <strong>${picked === q.correct ? 'Верно. ' : 'Ошибка. '}</strong>${escapeHtml(q.explanation)}
+          state.examLayout === 'list'
+            ? `<div class="seg-control">
+                <button type="button" class="seg-btn${state.examFilter === 'all' ? ' is-active' : ''}" data-exam-filter="all">Все (${stats.total})</button>
+                <button type="button" class="seg-btn${state.examFilter === 'unanswered' ? ' is-active' : ''}" data-exam-filter="unanswered">Без ответа (${stats.total - stats.answered})</button>
+                <button type="button" class="seg-btn${state.examFilter === 'wrong' ? ' is-active' : ''}" data-exam-filter="wrong">Ошибки (${stats.wrong})</button>
               </div>`
             : ''
         }
-        <div class="fc-controls">
-          <button type="button" class="btn-secondary" id="q-prev" ${state.quizIndex === 0 ? 'disabled' : ''}>← Назад</button>
-          ${
-            state.quizIndex < items.length - 1
-              ? `<button type="button" class="btn-primary" id="q-next" ${!hasAnswered ? 'disabled' : ''}>Следующий вопрос →</button>`
-              : `<button type="button" class="btn-primary" id="q-finish" ${!hasAnswered ? 'disabled' : ''}>Показать результат</button>`
-          }
-        </div>
       </div>
     `;
+
+    if (state.examLayout === 'single') {
+      if (state.examSingleIdx >= variant.mcq.length) state.examSingleIdx = 0;
+      const q = variant.mcq[state.examSingleIdx];
+      const picked = answers[q.id];
+      const navMap = variant.mcq
+        .map((item, i) => {
+          const p = answers[item.id];
+          let cls = 'q-dot';
+          if (i === state.examSingleIdx) cls += ' is-current';
+          if (p !== undefined) cls += p === item.correct ? ' is-ok' : ' is-err';
+          return `<button type="button" class="${cls}" data-jump-q="${i}" aria-label="Вопрос ${item.num}">${item.num}</button>`;
+        })
+        .join('');
+
+      contentHtml = `
+        ${filterRowHtml}
+        <div class="exam-single-wrap">
+          ${renderExamQuestionCard(q, picked)}
+          <div class="fc-controls">
+            <button type="button" class="btn-secondary" id="ex-prev" ${state.examSingleIdx === 0 ? 'disabled' : ''}>← Предыдущий</button>
+            <span class="mono-muted">${state.examSingleIdx + 1} / ${variant.mcq.length}</span>
+            <button type="button" class="btn-primary" id="ex-next" ${state.examSingleIdx === variant.mcq.length - 1 ? 'disabled' : ''}>Следующий →</button>
+          </div>
+          <div class="q-map" aria-label="Навигация по вопросам">${navMap}</div>
+        </div>
+      `;
+    } else {
+      contentHtml = `
+        ${filterRowHtml}
+        <div class="exam-list" id="exam-list">
+          ${
+            filteredQuestions.length
+              ? filteredQuestions.map((q) => renderExamQuestionCard(q, answers[q.id])).join('')
+              : `<div class="empty-box"><p>В этой выборке вопросов нет.</p></div>`
+          }
+        </div>
+      `;
+    }
   }
 
   main.innerHTML = `
     <article class="page-wrap">
       <header class="doc-header">
-        <span class="eyebrow">Самопроверка к экзамену</span>
-        <h1 class="doc-title">Тест по материалам лекций</h1>
-        <p class="doc-lead">Вопросы составлены строго по ключевым определениям, формулам и экзаменационным акцентам программы Lessons 01–15.</p>
+        <span class="eyebrow">${escapeHtml(EXAM_META.university)}</span>
+        <h1 class="doc-title">Варианты экзамена</h1>
+        <p class="doc-lead">Официальный нулевой вариант и 3 новых варианта, составленных по полным слайдам всех лекций (#01–#15). При клике на вариант ответа сразу показывается правильный ответ и пояснение.</p>
       </header>
-      <div class="toolbar-row">
-        <div class="seg-control">
-          ${filters
-            .map(
-              (f) => `<button type="button" class="seg-btn${state.quizFilter === f.id ? ' is-active' : ''}" data-q-filter="${f.id}">${f.label}</button>`
-            )
-            .join('')}
+
+      <div class="variant-grid" role="tablist" aria-label="Выбор варианта экзамена">
+        ${variantCardsHtml}
+      </div>
+
+      <div class="exam-score-strip" id="exam-score-strip">
+        <div class="exam-score-main">
+          <div class="exam-score-title">
+            <strong>${escapeHtml(variant.title)}</strong>
+            <span class="mono-muted">${escapeHtml(variant.subtitle)}</span>
+          </div>
+          <div class="exam-score-numbers">
+            <div class="score-pill">
+              <span class="score-k">Отвечено</span>
+              <strong class="mono-inline" id="ex-stat-answered">${stats.answered} / ${stats.total}</strong>
+            </div>
+            <div class="score-pill">
+              <span class="score-k">Верно</span>
+              <strong class="mono-inline is-ok-text" id="ex-stat-correct">${stats.correct}</strong>
+            </div>
+            <div class="score-pill">
+              <span class="score-k">Баллы (×0.4)</span>
+              <strong class="mono-inline" id="ex-stat-points">${stats.points} / ${EXAM_META.mcqTotalPoints}.0</strong>
+            </div>
+          </div>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill is-accent" id="ex-stat-bar" style="width: ${Math.round((stats.answered / stats.total) * 100)}%"></div>
+        </div>
+        <div class="exam-score-footer">
+          <div class="seg-control">
+            <button type="button" class="seg-btn${state.examSection === 'mcq' ? ' is-active' : ''}" data-exam-section="mcq">Тест (60 × 0.4 = 24 б.)</button>
+            <button type="button" class="seg-btn${state.examSection === 'writing' ? ' is-active' : ''}" data-exam-section="writing">Письменная (16 × 1 = 16 б.)</button>
+          </div>
+          <button type="button" class="btn-ghost btn-xs" id="exam-reset" ${stats.answered === 0 ? 'disabled' : ''}>Сбросить вариант</button>
         </div>
       </div>
-      ${bodyHtml}
+
+      ${contentHtml}
     </article>
   `;
 
-  main.querySelectorAll('[data-q-filter]').forEach((b) =>
+  // Bind variant switcher
+  main.querySelectorAll('[data-select-variant]').forEach((b) =>
     b.addEventListener('click', () => {
-      state.quizFilter = b.dataset.qFilter;
-      resetQuiz();
-      renderQuiz(main);
+      state.examVariantId = b.dataset.selectVariant;
+      state.examSingleIdx = 0;
+      state.examFilter = 'all';
+      navigate('exam', state.examVariantId, false);
     })
   );
+
+  // Bind section switcher (MCQ / Writing)
+  main.querySelectorAll('[data-exam-section]').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.examSection = b.dataset.examSection;
+      renderExam(main);
+    })
+  );
+
+  // Bind layout switcher (List / Single)
+  main.querySelectorAll('[data-exam-layout]').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.examLayout = b.dataset.examLayout;
+      renderExam(main);
+    })
+  );
+
+  // Bind filter switcher
+  main.querySelectorAll('[data-exam-filter]').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.examFilter = b.dataset.examFilter;
+      renderExam(main);
+    })
+  );
+
+  // Bind reset variant
+  const resetBtn = main.querySelector('#exam-reset');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      state.examAnswers[variant.id] = {};
+      saveObj(STORAGE_KEYS.examAnswers, state.examAnswers);
+      state.examSingleIdx = 0;
+      state.examFilter = 'all';
+      renderExam(main);
+    });
+  }
+
+  // Bind single-question nav
+  const prevBtn = main.querySelector('#ex-prev');
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      if (state.examSingleIdx > 0) {
+        state.examSingleIdx--;
+        renderExam(main);
+      }
+    });
+  }
+  const nextBtn = main.querySelector('#ex-next');
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      if (state.examSingleIdx < variant.mcq.length - 1) {
+        state.examSingleIdx++;
+        renderExam(main);
+      }
+    });
+  }
+  main.querySelectorAll('[data-jump-q]').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.examSingleIdx = Number(b.dataset.jumpQ);
+      renderExam(main);
+    })
+  );
+
+  // Bind lesson links
   main.querySelectorAll('[data-open-lesson]').forEach((b) =>
     b.addEventListener('click', () => navigate('lesson', b.dataset.openLesson))
   );
 
-  if (state.quizDone) {
-    main.querySelector('#quiz-restart').addEventListener('click', () => {
-      resetQuiz();
-      renderQuiz(main);
+  // Bind instant answer click (in-place update in list mode so scroll never jumps!)
+  bindExamOptionHandlers(main, variant);
+}
+
+function bindExamOptionHandlers(root, variant) {
+  root.querySelectorAll('[data-exam-opt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const qId = btn.dataset.examOpt;
+      const optIdx = Number(btn.dataset.optIdx);
+      const ans = getVariantAnswers(variant.id);
+      if (ans[qId] !== undefined) return;
+
+      ans[qId] = optIdx;
+      saveObj(STORAGE_KEYS.examAnswers, state.examAnswers);
+
+      if (state.examLayout === 'single') {
+        renderExam(document.getElementById('main-content'));
+        return;
+      }
+
+      // Smooth in-place card replacement in list mode (zero scroll jump)
+      const q = variant.mcq.find((item) => item.id === qId);
+      const cardEl = root.querySelector(`[data-q-card="${qId}"]`);
+      if (q && cardEl) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = renderExamQuestionCard(q, optIdx).trim();
+        const newCard = wrapper.firstElementChild;
+        cardEl.replaceWith(newCard);
+        newCard.querySelectorAll('[data-open-lesson]').forEach((b) =>
+          b.addEventListener('click', () => navigate('lesson', b.dataset.openLesson))
+        );
+      }
+
+      // Live-update score strip & variant card badge without re-rendering full list
+      const st = computeVariantStats(variant);
+      const elAns = document.getElementById('ex-stat-answered');
+      const elCor = document.getElementById('ex-stat-correct');
+      const elPts = document.getElementById('ex-stat-points');
+      const elBar = document.getElementById('ex-stat-bar');
+      const elReset = document.getElementById('exam-reset');
+      if (elAns) elAns.textContent = `${st.answered} / ${st.total}`;
+      if (elCor) elCor.textContent = `${st.correct}`;
+      if (elPts) elPts.textContent = `${st.points} / ${EXAM_META.mcqTotalPoints}.0`;
+      if (elBar) elBar.style.width = `${Math.round((st.answered / st.total) * 100)}%`;
+      if (elReset) elReset.disabled = st.answered === 0;
+
+      const vCardStats = root.querySelector(`[data-select-variant="${variant.id}"] .variant-card-stats`);
+      if (vCardStats) vCardStats.textContent = `${st.answered}/${st.total} · ${st.points} б.`;
+
+      const fUn = root.querySelector('[data-exam-filter="unanswered"]');
+      const fWr = root.querySelector('[data-exam-filter="wrong"]');
+      if (fUn) fUn.textContent = `Без ответа (${st.total - st.answered})`;
+      if (fWr) fWr.textContent = `Ошибки (${st.wrong})`;
     });
-    const retry = main.querySelector('#quiz-retry-wrong');
-    if (retry) {
-      retry.addEventListener('click', () => {
-        resetQuiz(true);
-        renderQuiz(main);
-      });
-    }
-  } else {
-    const q = items[state.quizIndex];
-    main.querySelectorAll('[data-opt]').forEach((b) =>
-      b.addEventListener('click', () => {
-        state.quizAnswers[q.id] = Number(b.dataset.opt);
-        renderQuiz(main);
-      })
-    );
-    const prevBtn = main.querySelector('#q-prev');
-    if (prevBtn) {
-      prevBtn.addEventListener('click', () => {
-        if (state.quizIndex > 0) {
-          state.quizIndex--;
-          renderQuiz(main);
-        }
-      });
-    }
-    const nextBtn = main.querySelector('#q-next');
-    if (nextBtn) {
-      nextBtn.addEventListener('click', () => {
-        state.quizIndex++;
-        renderQuiz(main);
-      });
-    }
-    const finBtn = main.querySelector('#q-finish');
-    if (finBtn) {
-      finBtn.addEventListener('click', () => {
-        state.quizDone = true;
-        renderQuiz(main);
-      });
-    }
-  }
+  });
 }
 
 // 5. Glossary & Formulas Page
@@ -1084,7 +1295,7 @@ function bindEvents() {
   document.querySelectorAll('[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const m = btn.dataset.mode;
-      if (m === 'reader') navigate(state.view === 'lesson' ? 'overview' : 'overview');
+      if (m === 'reader') navigate('overview');
       else navigate(m);
     });
   });
