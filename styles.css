@@ -157,6 +157,7 @@ button:disabled {
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--accent);
+  white-space: nowrap;
 }
 
 .brand-title {
@@ -1937,12 +1938,32 @@ button:disabled {
 
 @media (max-width: 680px) {
   .topbar {
-    padding: 0 10px;
-    gap: 6px;
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .topbar-left {
+    order: 1;
+  }
+
+  .topbar-right {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .mode-nav {
+    order: 3;
+    flex: 1 0 100%;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    width: 100%;
   }
 
   .brand-title {
-    display: none;
+    display: inline;
+    font-size: 13.5px;
   }
 
   .search-text,
@@ -1951,14 +1972,16 @@ button:disabled {
   }
 
   .search-btn {
-    width: 34px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
   }
 
   .mode-btn {
-    padding: 5px 8px;
+    padding: 6px 4px;
     font-size: 12px;
+    text-align: center;
   }
 
   .lesson-title-row {
@@ -2020,5 +2043,11 @@ button:disabled {
   .pager-btn.is-next {
     text-align: left;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 420px) {
+  .brand-title {
+    display: none;
   }
 }
