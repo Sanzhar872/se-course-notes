@@ -246,6 +246,7 @@ button:disabled {
   border-radius: 3px;
   background: var(--surface-subtle);
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -1957,7 +1958,7 @@ button:disabled {
     order: 3;
     flex: 1 0 100%;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     width: 100%;
   }
 
@@ -2338,5 +2339,342 @@ button:disabled {
 @media (max-width: 420px) {
   .brand-title {
     display: none;
+  }
+}
+
+/* ==========================================================================
+   Study Tracker Tree (Hierarchical Outline + Inline Definitions)
+   ========================================================================== */
+
+.nav-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.tracker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.tracker-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.tree-part > summary,
+.tree-lesson > summary,
+.tree-group > summary,
+.tree-subgroup > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tree-part > summary::-webkit-details-marker,
+.tree-lesson > summary::-webkit-details-marker,
+.tree-group > summary::-webkit-details-marker,
+.tree-subgroup > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tree-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+details[open] > summary > .tree-caret,
+details[open] > summary .tree-lesson-left > .tree-caret {
+  transform: rotate(90deg);
+}
+
+.tree-part-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.tree-part-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.tree-lesson {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  scroll-margin-top: 76px;
+}
+
+.tree-lesson-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  flex-wrap: wrap;
+}
+
+.tree-lesson[open] > .tree-lesson-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.tree-lesson-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lesson-code-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.tree-lesson-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.tree-lesson-badge {
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.tree-lesson-body {
+  padding: 10px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tree-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px;
+}
+
+.tree-group-summary h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tree-group-body {
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+  margin-left: 7px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tree-subgroup-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  font-size: 13.25px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.tree-subgroup-body {
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+  margin-left: 7px;
+  margin-top: 4px;
+}
+
+.tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tree-list.depth-1,
+.tree-list.depth-2 {
+  margin-top: 6px;
+  margin-left: 22px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.tree-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  transition: background 0.12s ease;
+}
+
+.tree-row:hover {
+  background: var(--surface-subtle);
+}
+
+.node-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  padding-top: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.node-check {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--ok);
+  cursor: pointer;
+}
+
+.node-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 4px;
+}
+
+.node-label-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 13.75px;
+  line-height: 1.45;
+}
+
+.node-label {
+  font-weight: 550;
+  color: var(--text);
+}
+
+.tree-node.is-done > .tree-row .node-label {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+}
+
+.node-hint {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.node-dash {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.node-input {
+  flex: 1 1 220px;
+  min-width: 160px;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-bottom: 1px dashed var(--border);
+  border-radius: 3px;
+  background: transparent;
+  padding: 2px 6px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.node-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.55;
+  font-size: 12.5px;
+}
+
+.tree-node.is-filled > .tree-row .node-input {
+  color: var(--text);
+  border-bottom-color: transparent;
+}
+
+.node-input:hover {
+  border-bottom-color: var(--border-strong);
+}
+
+.node-input:focus {
+  outline: none;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  color: var(--text);
+}
+
+@media (max-width: 680px) {
+  .tree-lesson {
+    scroll-margin-top: 110px;
+  }
+
+  .tree-lesson-summary {
+    padding: 12px;
+  }
+
+  .tree-lesson-body {
+    padding: 8px 10px 14px;
+  }
+
+  .tree-group-body,
+  .tree-subgroup-body {
+    padding-left: 10px;
+    margin-left: 5px;
+  }
+
+  .tree-list.depth-1,
+  .tree-list.depth-2 {
+    margin-left: 14px;
+    padding-left: 10px;
+  }
+
+  .node-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .node-input {
+    flex: none;
+    min-width: 0;
+    width: 100%;
   }
 }

@@ -1,39 +1,58 @@
-import { COURSE_META, LESSONS } from '../data/lessons.js';
-import { FLASHCARDS, GLOSSARY_ITEMS } from '../data/study.js';
+import { TRACKER_META, TRACKER_PARTS } from '../data/tracker.js';
 import { EXAM_META, EXAM_VARIANTS } from '../data/exams.js';
-import { renderLab } from './labs.js';
 
 const STORAGE_KEYS = {
-  completed: 'se_course_completed_v1',
-  knownCards: 'se_course_known_cards_v1',
+  notes: 'se_tracker_notes_v1',
+  checked: 'se_tracker_checked_v1',
   examAnswers: 'se_course_exam_answers_v1',
   theme: 'se_course_theme_v1',
 };
 
+const ALL_LESSONS = TRACKER_PARTS.flatMap((p) =>
+  p.lessons.map((l) => ({ ...l, partId: p.id, partRoman: p.roman }))
+);
+
+function flattenNodes(nodes, lessonId, out = []) {
+  for (const n of nodes || []) {
+    out.push({ ...n, lessonId });
+    if (n.children) flattenNodes(n.children, lessonId, out);
+  }
+  return out;
+}
+
+function getLessonNodes(lesson) {
+  const out = [];
+  for (const g of lesson.groups) {
+    if (g.nodes) flattenNodes(g.nodes, lesson.id, out);
+    if (g.subgroups) {
+      for (const sg of g.subgroups) {
+        flattenNodes(sg.nodes, lesson.id, out);
+      }
+    }
+  }
+  return out;
+}
+
+const ALL_NODES = ALL_LESSONS.flatMap((l) => getLessonNodes(l));
+const LESSON_NODES_MAP = new Map(ALL_LESSONS.map((l) => [l.id, getLessonNodes(l)]));
+
 const state = {
-  view: 'overview', // overview | lesson | flashcards | exam | glossary
-  lessonId: '01',
-  completed: loadSet(STORAGE_KEYS.completed),
-  knownCards: loadSet(STORAGE_KEYS.knownCards),
-  examAnswers: loadObj(STORAGE_KEYS.examAnswers), // { v0: { 'v0-q01': 0 }, ... }
+  view: 'tracker', // tracker | exam
+  activeLessonId: null, // null = all lessons scrolled, or highlight
+  trackerFilter: 'all', // all | empty | filled | done
+  notes: loadObj(STORAGE_KEYS.notes), // nodeId -> string
+  checked: loadSet(STORAGE_KEYS.checked), // Set<nodeId>
+  examAnswers: loadObj(STORAGE_KEYS.examAnswers),
   sidebarOpen: false,
   searchOpen: false,
   searchQuery: '',
   searchActiveIndex: 0,
-  // Flashcards state
-  fcFilter: 'all',
-  fcDeck: [...FLASHCARDS],
-  fcIndex: 0,
-  fcFlipped: false,
   // Exam state
   examVariantId: 'v1',
   examSection: 'mcq', // mcq | writing
   examLayout: 'list', // list | single
   examFilter: 'all', // all | unanswered | wrong
   examSingleIdx: 0,
-  // Glossary state
-  glossaryCategory: 'all',
-  glossaryQuery: '',
 };
 
 function loadSet(key) {
@@ -49,7 +68,7 @@ function saveSet(key, set) {
   try {
     localStorage.setItem(key, JSON.stringify([...set]));
   } catch {
-    // ignore storage quota issues
+    // ignore
   }
 }
 
@@ -79,8 +98,15 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function getLesson(id) {
-  return LESSONS.find((l) => l.id === id) || LESSONS[0];
+function normalizeLessonId(id) {
+  if (id === '05a' || id === '05b') return '05';
+  return id;
+}
+
+function getLessonCode(id) {
+  const norm = normalizeLessonId(id);
+  const found = ALL_LESSONS.find((l) => l.id === norm);
+  return found ? found.code : norm;
 }
 
 function getExamVariant(id) {
@@ -110,12 +136,21 @@ function computeVariantStats(variant) {
   return { answered, correct, wrong, total: variant.mcq.length, points };
 }
 
-// Theme management
+function computeTrackerStats(nodes = ALL_NODES) {
+  let filled = 0;
+  let done = 0;
+  for (const n of nodes) {
+    if ((state.notes[n.id] || '').trim().length > 0) filled++;
+    if (state.checked.has(n.id)) done++;
+  }
+  return { total: nodes.length, filled, done };
+}
+
+// Theme
 function initTheme() {
   const saved = localStorage.getItem(STORAGE_KEYS.theme);
   const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const theme = saved || (prefersDark ? 'dark' : 'light');
-  applyTheme(theme);
+  applyTheme(saved || (prefersDark ? 'dark' : 'light'));
 }
 
 function applyTheme(theme) {
@@ -136,25 +171,12 @@ function applyTheme(theme) {
 }
 
 function toggleTheme() {
-  const cur = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  applyTheme(cur === 'dark' ? 'light' : 'dark');
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 }
 
-// Routing via URL hash
+// Routing
 function parseHash() {
   const hash = (window.location.hash || '').replace(/^#\/?/, '');
-  if (!hash || hash === 'overview') {
-    state.view = 'overview';
-    return;
-  }
-  if (hash.startsWith('lesson/')) {
-    const id = hash.slice('lesson/'.length);
-    if (LESSONS.some((l) => l.id === id)) {
-      state.view = 'lesson';
-      state.lessonId = id;
-      return;
-    }
-  }
   if (hash === 'exam') {
     state.view = 'exam';
     return;
@@ -167,31 +189,48 @@ function parseHash() {
       return;
     }
   }
-  if (['flashcards', 'glossary'].includes(hash)) {
-    state.view = hash;
+  if (hash.startsWith('tracker/')) {
+    const lid = normalizeLessonId(hash.slice('tracker/'.length));
+    state.view = 'tracker';
+    state.activeLessonId = ALL_LESSONS.some((l) => l.id === lid) ? lid : null;
     return;
   }
-  state.view = 'overview';
+  state.view = 'tracker';
+  state.activeLessonId = null;
 }
 
 function navigate(view, param = null, scrollTop = true) {
   state.view = view;
   let targetHash = `#${view}`;
-  if (view === 'lesson') {
-    if (param) state.lessonId = param;
-    targetHash = `#lesson/${state.lessonId}`;
-  } else if (view === 'exam') {
+  if (view === 'exam') {
     if (param && EXAM_VARIANTS.some((v) => v.id === param)) {
       state.examVariantId = param;
     }
     targetHash = `#exam/${state.examVariantId}`;
+  } else {
+    state.activeLessonId = param ? normalizeLessonId(param) : null;
+    targetHash = state.activeLessonId ? `#tracker/${state.activeLessonId}` : '#tracker';
   }
   if (window.location.hash !== targetHash) {
     history.pushState(null, '', targetHash);
   }
   closeSidebar();
   renderAll();
-  if (scrollTop) window.scrollTo({ top: 0, behavior: 'instant' });
+  if (view === 'tracker' && state.activeLessonId) {
+    jumpToTrackerLesson(state.activeLessonId);
+  } else if (scrollTop) {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+}
+
+function jumpToTrackerLesson(lessonId) {
+  const norm = normalizeLessonId(lessonId);
+  const block = document.querySelector(`[data-tracker-lesson="${norm}"]`);
+  if (!block) return;
+  const partDetails = block.closest('details[data-tracker-part]');
+  if (partDetails) partDetails.open = true;
+  block.open = true;
+  block.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 // Sidebar drawer
@@ -209,23 +248,36 @@ function closeSidebar() {
   if (!state.searchOpen) document.body.classList.remove('no-scroll');
 }
 
-// Sidebar rendering
-function renderSidebar() {
-  const nav = document.getElementById('sidebar-nav');
+function updateProgressIndicators() {
+  const stats = computeTrackerStats();
+  const pct = stats.total ? Math.round((stats.filled / stats.total) * 100) : 0;
   const progLabel = document.getElementById('progress-label');
   const progFill = document.getElementById('progress-fill');
+  if (progLabel) progLabel.textContent = `${stats.filled} / ${stats.total}`;
+  if (progFill) progFill.style.width = `${pct}%`;
 
-  const doneCount = state.completed.size;
-  const total = LESSONS.length;
-  const pct = Math.round((doneCount / total) * 100);
-  progLabel.textContent = `${doneCount} / ${total}`;
-  progFill.style.width = `${pct}%`;
+  const elFilled = document.getElementById('trk-stat-filled');
+  const elDone = document.getElementById('trk-stat-done');
+  if (elFilled) elFilled.textContent = `${stats.filled} / ${stats.total}`;
+  if (elDone) elDone.textContent = `${stats.done} / ${stats.total}`;
 
+  // Update per-lesson badges in sidebar & lesson headers
+  for (const l of ALL_LESSONS) {
+    const ls = computeTrackerStats(LESSON_NODES_MAP.get(l.id));
+    const navBadge = document.querySelector(`[data-outline-badge="${l.id}"]`);
+    if (navBadge) navBadge.textContent = `${ls.filled}/${ls.total}`;
+    const hdrBadge = document.querySelector(`[data-lesson-badge="${l.id}"]`);
+    if (hdrBadge) hdrBadge.textContent = `Заполнено ${ls.filled}/${ls.total} · ✓ ${ls.done}`;
+  }
+}
+
+function renderSidebar() {
+  const nav = document.getElementById('sidebar-nav');
   let html = `
     <div class="nav-group">
-      <button type="button" class="nav-link${state.view === 'overview' ? ' is-active' : ''}" data-nav-view="overview">
+      <button type="button" class="nav-link${state.view === 'tracker' && !state.activeLessonId ? ' is-active' : ''}" data-nav-view="tracker">
         <span class="nav-code">—</span>
-        <span class="nav-text">Содержание курса</span>
+        <span class="nav-text">Весь Study Tracker</span>
       </button>
       <button type="button" class="nav-link${state.view === 'exam' ? ' is-active' : ''}" data-nav-view="exam">
         <span class="nav-code">EX</span>
@@ -234,18 +286,17 @@ function renderSidebar() {
     </div>
   `;
 
-  for (const part of COURSE_META.parts) {
+  for (const part of TRACKER_PARTS) {
     html += `<div class="nav-group">
-      <div class="nav-group-title">Часть ${part.roman} · ${escapeHtml(part.title)}</div>`;
-    for (const lid of part.lessons) {
-      const lesson = getLesson(lid);
-      const isActive = state.view === 'lesson' && state.lessonId === lid;
-      const isDone = state.completed.has(lid);
+      <div class="nav-group-title">Часть ${part.roman} · ${escapeHtml(part.shortTitle)}</div>`;
+    for (const lesson of part.lessons) {
+      const ls = computeTrackerStats(LESSON_NODES_MAP.get(lesson.id));
+      const isActive = state.view === 'tracker' && state.activeLessonId === lesson.id;
       html += `
-        <button type="button" class="nav-link${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}" data-nav-lesson="${lid}">
+        <button type="button" class="nav-link${isActive ? ' is-active' : ''}" data-nav-lesson="${lesson.id}">
           <span class="nav-code">${lesson.code}</span>
           <span class="nav-text">${escapeHtml(lesson.shortTitle)}</span>
-          <span class="nav-check" aria-hidden="true">${isDone ? '✓' : ''}</span>
+          <span class="nav-count mono-inline" data-outline-badge="${lesson.id}">${ls.filled}/${ls.total}</span>
         </button>
       `;
     }
@@ -257,475 +308,355 @@ function renderSidebar() {
     btn.addEventListener('click', () => navigate(btn.dataset.navView));
   });
   nav.querySelectorAll('[data-nav-lesson]').forEach((btn) => {
-    btn.addEventListener('click', () => navigate('lesson', btn.dataset.navLesson));
+    btn.addEventListener('click', () => {
+      const lid = btn.dataset.navLesson;
+      if (state.view === 'tracker') {
+        state.activeLessonId = lid;
+        history.replaceState(null, '', `#tracker/${lid}`);
+        closeSidebar();
+        renderSidebar();
+        jumpToTrackerLesson(lid);
+      } else {
+        navigate('tracker', lid, false);
+      }
+    });
   });
+
+  updateProgressIndicators();
 }
 
-// Top mode switcher
 function renderTopTabs() {
   document.querySelectorAll('[data-mode]').forEach((btn) => {
-    const mode = btn.dataset.mode;
-    const active =
-      (mode === 'reader' && (state.view === 'overview' || state.view === 'lesson')) ||
-      mode === state.view;
+    const active = btn.dataset.mode === state.view;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-current', active ? 'page' : 'false');
   });
 }
 
-// Main view router
 function renderMain() {
   const main = document.getElementById('main-content');
-  if (state.view === 'overview') renderOverview(main);
-  else if (state.view === 'lesson') renderLesson(main);
-  else if (state.view === 'flashcards') renderFlashcards(main);
-  else if (state.view === 'exam') renderExam(main);
-  else if (state.view === 'glossary') renderGlossary(main);
+  if (state.view === 'exam') renderExam(main);
+  else renderTracker(main);
 }
 
-// 1. Overview Page
-function renderOverview(main) {
-  const doneCount = state.completed.size;
-  const total = LESSONS.length;
-  const nextUnread = LESSONS.find((l) => !state.completed.has(l.id)) || LESSONS[0];
+// ==========================================================================
+// 1. Study Tracker View
+// ==========================================================================
 
-  let partsHtml = '';
-  for (const part of COURSE_META.parts) {
-    const partLessons = part.lessons.map(getLesson);
-    const partDone = partLessons.filter((l) => state.completed.has(l.id)).length;
+function nodeMatchesFilter(node) {
+  const filter = state.trackerFilter;
+  if (filter === 'all') return true;
+  const hasNote = (state.notes[node.id] || '').trim().length > 0;
+  const isDone = state.checked.has(node.id);
+  const selfMatch =
+    (filter === 'empty' && !hasNote) ||
+    (filter === 'filled' && hasNote) ||
+    (filter === 'done' && isDone);
+  if (selfMatch) return true;
+  return (node.children || []).some((ch) => nodeMatchesFilter(ch));
+}
 
-    partsHtml += `
-      <section class="overview-part">
-        <div class="part-header">
-          <div>
-            <span class="eyebrow">Часть ${part.roman} · ${escapeHtml(part.subtitle)}</span>
-            <h2>${escapeHtml(part.title)}</h2>
-          </div>
-          <span class="mono-muted">${partDone} / ${partLessons.length}</span>
-        </div>
-        <div class="lesson-index">
-          ${partLessons
-            .map((l) => {
-              const done = state.completed.has(l.id);
-              return `
-                <button type="button" class="lesson-row${done ? ' is-done' : ''}" data-open-lesson="${l.id}">
-                  <span class="lesson-row-code">${l.code}</span>
-                  <div class="lesson-row-body">
-                    <div class="lesson-row-title">${escapeHtml(l.title)}</div>
-                    <div class="lesson-row-sub">${escapeHtml(l.shortTitle)}</div>
-                  </div>
-                  <div class="lesson-row-meta">
-                    <span class="mono-muted">${l.sections.length} разд.</span>
-                    <span class="row-status" aria-label="${done ? 'Изучено' : 'Не изучено'}">${done ? '✓' : '→'}</span>
-                  </div>
-                </button>
-              `;
-            })
-            .join('')}
-        </div>
-      </section>
-    `;
+function renderNodeListHtml(nodes, depth = 0) {
+  const visible = (nodes || []).filter(nodeMatchesFilter);
+  if (!visible.length) return '';
+  return `<ul class="tree-list depth-${depth}">
+    ${visible
+      .map((node) => {
+        const val = state.notes[node.id] || '';
+        const isDone = state.checked.has(node.id);
+        const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+        return `
+          <li class="tree-node${isDone ? ' is-done' : ''}${val.trim() ? ' is-filled' : ''}" data-node-id="${node.id}">
+            <div class="tree-row">
+              <label class="node-check-wrap" title="Отметить изученным">
+                <input type="checkbox" class="node-check" data-check-node="${node.id}" ${isDone ? 'checked' : ''} />
+              </label>
+              <div class="node-body">
+                <div class="node-label-line">
+                  <span class="node-label">${escapeHtml(node.label)}</span>
+                  ${node.hint ? `<span class="node-hint">(${escapeHtml(node.hint)})</span>` : ''}
+                  <span class="node-dash" aria-hidden="true">—</span>
+                </div>
+                <textarea
+                  rows="1"
+                  class="node-input"
+                  data-note-node="${node.id}"
+                  placeholder="вписать определение..."
+                  aria-label="Определение для ${escapeHtml(node.label)}"
+                >${escapeHtml(val)}</textarea>
+              </div>
+            </div>
+            ${hasChildren ? renderNodeListHtml(node.children, depth + 1) : ''}
+          </li>
+        `;
+      })
+      .join('')}
+  </ul>`;
+}
+
+function renderGroupHtml(group) {
+  let inner = '';
+  if (group.nodes) {
+    inner += renderNodeListHtml(group.nodes, 0);
   }
+  if (group.subgroups) {
+    for (const sg of group.subgroups) {
+      const listHtml = renderNodeListHtml(sg.nodes, 0);
+      if (!listHtml) continue;
+      inner += `
+        <details class="tree-subgroup" open>
+          <summary class="tree-subgroup-summary">
+            <span class="tree-caret" aria-hidden="true">▸</span>
+            <span>${escapeHtml(sg.title)}</span>
+          </summary>
+          <div class="tree-subgroup-body">${listHtml}</div>
+        </details>
+      `;
+    }
+  }
+  if (!inner.trim()) return '';
+  return `
+    <details class="tree-group" open>
+      <summary class="tree-group-summary">
+        <span class="tree-caret" aria-hidden="true">▸</span>
+        <h3>${escapeHtml(group.title)}</h3>
+      </summary>
+      <div class="tree-group-body">${inner}</div>
+    </details>
+  `;
+}
+
+function autoResizeTextarea(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.max(26, ta.scrollHeight)}px`;
+}
+
+function exportTrackerMarkdown() {
+  const lines = [`# ${TRACKER_META.title}`, ''];
+  function walkNodes(nodes, indent) {
+    for (const n of nodes || []) {
+      const mark = state.checked.has(n.id) ? '[x]' : '[ ]';
+      const hint = n.hint ? ` (${n.hint})` : '';
+      const def = (state.notes[n.id] || '').trim();
+      lines.push(`${'  '.repeat(indent)}- ${mark} **${n.label}**${hint} — ${def}`);
+      if (n.children) walkNodes(n.children, indent + 1);
+    }
+  }
+  for (const part of TRACKER_PARTS) {
+    lines.push(`## ${part.title}`, '');
+    for (const lesson of part.lessons) {
+      lines.push(`### ${lesson.title}`, '');
+      for (const g of lesson.groups) {
+        lines.push(`#### ${g.title}`);
+        if (g.nodes) walkNodes(g.nodes, 0);
+        if (g.subgroups) {
+          for (const sg of g.subgroups) {
+            lines.push(`##### ${sg.title}`);
+            walkNodes(sg.nodes, 0);
+          }
+        }
+        lines.push('');
+      }
+    }
+  }
+  downloadFile('se-study-tracker.md', lines.join('\n'), 'text/markdown;charset=utf-8');
+}
+
+function exportTrackerJson() {
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    notes: state.notes,
+    checked: [...state.checked],
+  };
+  downloadFile('se-study-tracker-backup.json', JSON.stringify(payload, null, 2), 'application/json');
+}
+
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function renderTracker(main) {
+  const stats = computeTrackerStats();
+
+  const partsHtml = TRACKER_PARTS.map((part) => {
+    const lessonsHtml = part.lessons
+      .map((lesson) => {
+        const groupsHtml = lesson.groups.map(renderGroupHtml).join('');
+        if (!groupsHtml.trim()) return '';
+        const ls = computeTrackerStats(LESSON_NODES_MAP.get(lesson.id));
+        return `
+          <details class="tree-lesson" open data-tracker-lesson="${lesson.id}">
+            <summary class="tree-lesson-summary">
+              <div class="tree-lesson-left">
+                <span class="tree-caret" aria-hidden="true">▸</span>
+                <span class="lesson-code-pill mono-inline">${lesson.code}</span>
+                <h2 class="tree-lesson-title">${escapeHtml(lesson.title)}</h2>
+              </div>
+              <span class="mono-muted tree-lesson-badge" data-lesson-badge="${lesson.id}">Заполнено ${ls.filled}/${ls.total} · ✓ ${ls.done}</span>
+            </summary>
+            <div class="tree-lesson-body">${groupsHtml}</div>
+          </details>
+        `;
+      })
+      .join('');
+
+    if (!lessonsHtml.trim()) return '';
+    return `
+      <details class="tree-part" open data-tracker-part="${part.id}">
+        <summary class="tree-part-summary">
+          <span class="tree-caret" aria-hidden="true">▸</span>
+          <span>${escapeHtml(part.title)}</span>
+        </summary>
+        <div class="tree-part-body">${lessonsHtml}</div>
+      </details>
+    `;
+  }).join('');
 
   main.innerHTML = `
-    <article class="page-wrap">
+    <article class="page-wrap tracker-page">
       <header class="doc-header">
-        <span class="eyebrow">${escapeHtml(COURSE_META.subtitle)}</span>
-        <h1 class="doc-title">${escapeHtml(COURSE_META.title)}</h1>
-        <p class="doc-lead">${escapeHtml(COURSE_META.description)}</p>
-        <div class="overview-actions">
-          <button type="button" class="btn-primary" id="continue-btn">
-            ${doneCount > 0 && doneCount < total ? `Продолжить · Lesson ${nextUnread.code}` : `Открыть Lesson ${nextUnread.code}`}
-          </button>
-          <button type="button" class="btn-secondary" data-jump-mode="exam">Экзамен (4 варианта)</button>
-          <button type="button" class="btn-secondary" data-jump-mode="flashcards">Карточки (${FLASHCARDS.length})</button>
-          <button type="button" class="btn-secondary" data-jump-mode="glossary">Глоссарий</button>
-        </div>
+        <span class="eyebrow">${escapeHtml(TRACKER_META.subtitle)}</span>
+        <h1 class="doc-title">${escapeHtml(TRACKER_META.title)}</h1>
+        <p class="doc-lead">${escapeHtml(TRACKER_META.instructions)}</p>
       </header>
 
-      <div class="stat-strip">
+      <div class="stat-strip tracker-stats">
         <div class="stat-cell">
-          <span class="stat-k">Изучено уроков</span>
-          <strong class="stat-v mono-inline">${doneCount} / ${total}</strong>
+          <span class="stat-k">Заполнено определений</span>
+          <strong class="stat-v mono-inline" id="trk-stat-filled">${stats.filled} / ${stats.total}</strong>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-k">Изучено узлов (✓)</span>
+          <strong class="stat-v mono-inline" id="trk-stat-done">${stats.done} / ${stats.total}</strong>
         </div>
         <div class="stat-cell">
           <span class="stat-k">Варианты экзамена</span>
           <strong class="stat-v mono-inline">${EXAM_VARIANTS.length} × ${EXAM_META.mcqCount}</strong>
         </div>
         <div class="stat-cell">
-          <span class="stat-k">Знакомых карточек</span>
-          <strong class="stat-v mono-inline">${state.knownCards.size} / ${FLASHCARDS.length}</strong>
-        </div>
-        <div class="stat-cell">
-          <span class="stat-k">Поиск по курсу</span>
+          <span class="stat-k">Быстрый поиск</span>
           <strong class="stat-v mono-inline">Ctrl + K</strong>
         </div>
       </div>
 
-      ${partsHtml}
-    </article>
-  `;
-
-  main.querySelector('#continue-btn').addEventListener('click', () => navigate('lesson', nextUnread.id));
-  main.querySelectorAll('[data-jump-mode]').forEach((b) =>
-    b.addEventListener('click', () => navigate(b.dataset.jumpMode))
-  );
-  main.querySelectorAll('[data-open-lesson]').forEach((b) =>
-    b.addEventListener('click', () => navigate('lesson', b.dataset.openLesson))
-  );
-}
-
-// 2. Lesson Reader Page
-function renderLesson(main) {
-  const lesson = getLesson(state.lessonId);
-  const idx = LESSONS.findIndex((l) => l.id === lesson.id);
-  const prev = idx > 0 ? LESSONS[idx - 1] : null;
-  const next = idx < LESSONS.length - 1 ? LESSONS[idx + 1] : null;
-  const part = COURSE_META.parts.find((p) => p.id === lesson.part);
-  const isDone = state.completed.has(lesson.id);
-
-  const sectionsHtml = lesson.sections
-    .map(
-      (sec, sIdx) => `
-      <details class="sec-accordion" open data-section-index="${sIdx}">
-        <summary class="sec-summary">
-          <div class="sec-summary-text">
-            <h2 class="sec-title">${escapeHtml(sec.title)}</h2>
-            ${sec.subtitle ? `<span class="sec-sub">${escapeHtml(sec.subtitle)}</span>` : ''}
-          </div>
-          <span class="sec-chevron" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-          </span>
-        </summary>
-        <div class="sec-content">
-          ${sec.note ? `<div class="inline-note">${escapeHtml(sec.note)}</div>` : ''}
-          <ul class="concept-list">
-            ${sec.items
-              .map(
-                (item) => `
-              <li class="concept-item${item.examNote ? ' is-exam' : ''}">
-                <div class="concept-head">
-                  <strong class="concept-term">${escapeHtml(item.term)}</strong>
-                  ${item.examNote ? `<span class="exam-badge">Экзамен</span>` : ''}
-                </div>
-                <p class="concept-text">${escapeHtml(item.text)}</p>
-                ${
-                  item.subitems
-                    ? `<ul class="sub-list">${item.subitems
-                        .map((sub) => `<li>${escapeHtml(sub)}</li>`)
-                        .join('')}</ul>`
-                    : ''
-                }
-              </li>
-            `
-              )
-              .join('')}
-          </ul>
-        </div>
-      </details>
-    `
-    )
-    .join('');
-
-  const lessonCards = FLASHCARDS.filter((c) => c.lessonId === lesson.id);
-
-  main.innerHTML = `
-    <article class="page-wrap">
-      <div class="breadcrumbs">
-        <button type="button" class="crumb-link" id="back-overview">Все уроки</button>
-        <span class="crumb-sep">/</span>
-        <span>Часть ${part.roman}</span>
-        <span class="crumb-sep">/</span>
-        <span class="mono-inline">Lesson ${lesson.code}</span>
-      </div>
-
-      <header class="lesson-header">
-        <div class="lesson-title-row">
-          <h1 class="doc-title">${escapeHtml(lesson.title)}</h1>
-          <button type="button" class="done-toggle${isDone ? ' is-done' : ''}" id="toggle-done">
-            <span class="done-box" aria-hidden="true">${isDone ? '✓' : ''}</span>
-            <span>${isDone ? 'Изучено' : 'Отметить изученным'}</span>
-          </button>
-        </div>
-        <div class="tag-row">
-          ${lesson.tags.map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join('')}
-        </div>
-      </header>
-
-      <section class="callout-grid">
-        <div class="callout-card">
-          <span class="eyebrow">О чём это</span>
-          <p>${escapeHtml(lesson.summary)}</p>
-        </div>
-        <div class="callout-card is-example">
-          <span class="eyebrow">Пример из жизни</span>
-          <p>${escapeHtml(lesson.example)}</p>
-        </div>
-      </section>
-
-      <section class="lab-card" id="lesson-lab" aria-label="Интерактивная практика"></section>
-
-      <div class="sections-toolbar">
-        <span class="eyebrow">Конспект · ${lesson.sections.length} ${plural(lesson.sections.length, 'раздел', 'раздела', 'разделов')}</span>
-        <div class="inline-nav">
-          <button type="button" class="btn-ghost btn-xs" id="expand-all">Развернуть все</button>
-          <button type="button" class="btn-ghost btn-xs" id="collapse-all">Свернуть все</button>
-        </div>
-      </div>
-
-      <div class="sections-stack">${sectionsHtml}</div>
-
-      <div class="lesson-practice-bar">
-        <span class="mono-muted">Закрепить материал:</span>
-        <div class="inline-nav">
-          ${
-            lessonCards.length
-              ? `<button type="button" class="btn-secondary btn-sm" id="lesson-cards-btn">Карточки урока (${lessonCards.length})</button>`
-              : ''
-          }
-          <button type="button" class="btn-secondary btn-sm" id="lesson-exam-btn">Перейти к экзамену →</button>
-        </div>
-      </div>
-
-      <nav class="pager" aria-label="Навигация по урокам">
-        ${
-          prev
-            ? `<button type="button" class="pager-btn is-prev" data-go="${prev.id}">
-                <span class="pager-dir">← Предыдущий</span>
-                <strong class="pager-title">${prev.code} · ${escapeHtml(prev.shortTitle)}</strong>
-              </button>`
-            : '<div></div>'
-        }
-        ${
-          next
-            ? `<button type="button" class="pager-btn is-next" data-go="${next.id}">
-                <span class="pager-dir">Следующий →</span>
-                <strong class="pager-title">${next.code} · ${escapeHtml(next.shortTitle)}</strong>
-              </button>`
-            : `<button type="button" class="pager-btn is-next" id="go-final-exam">
-                <span class="pager-dir">Финал →</span>
-                <strong class="pager-title">Пройти варианты экзамена</strong>
-              </button>`
-        }
-      </nav>
-    </article>
-  `;
-
-  const labContainer = main.querySelector('#lesson-lab');
-  renderLab(lesson.labId, labContainer);
-
-  main.querySelector('#back-overview').addEventListener('click', () => navigate('overview'));
-  main.querySelector('#toggle-done').addEventListener('click', () => {
-    if (state.completed.has(lesson.id)) state.completed.delete(lesson.id);
-    else state.completed.add(lesson.id);
-    saveSet(STORAGE_KEYS.completed, state.completed);
-    renderSidebar();
-    renderLesson(main);
-  });
-
-  main.querySelector('#expand-all').addEventListener('click', () => {
-    main.querySelectorAll('.sec-accordion').forEach((d) => (d.open = true));
-  });
-  main.querySelector('#collapse-all').addEventListener('click', () => {
-    main.querySelectorAll('.sec-accordion').forEach((d) => (d.open = false));
-  });
-
-  const lcBtn = main.querySelector('#lesson-cards-btn');
-  if (lcBtn) {
-    lcBtn.addEventListener('click', () => {
-      state.fcFilter = `lesson:${lesson.id}`;
-      rebuildFlashcardDeck();
-      navigate('flashcards');
-    });
-  }
-  main.querySelector('#lesson-exam-btn').addEventListener('click', () => navigate('exam'));
-
-  main.querySelectorAll('[data-go]').forEach((b) =>
-    b.addEventListener('click', () => navigate('lesson', b.dataset.go))
-  );
-  const fe = main.querySelector('#go-final-exam');
-  if (fe) {
-    fe.addEventListener('click', () => navigate('exam'));
-  }
-}
-
-// 3. Flashcards Page
-function rebuildFlashcardDeck() {
-  let list = [...FLASHCARDS];
-  if (state.fcFilter === 'part-1') list = list.filter((c) => c.part === 'part-1');
-  else if (state.fcFilter === 'part-2') list = list.filter((c) => c.part === 'part-2');
-  else if (state.fcFilter === 'review') list = list.filter((c) => !state.knownCards.has(c.id));
-  else if (state.fcFilter.startsWith('lesson:')) {
-    const lid = state.fcFilter.slice(7);
-    list = list.filter((c) => c.lessonId === lid);
-  }
-  state.fcDeck = list;
-  state.fcIndex = 0;
-  state.fcFlipped = false;
-}
-
-function renderFlashcards(main) {
-  if (!state.fcDeck.length && state.fcFilter === 'all') {
-    rebuildFlashcardDeck();
-  }
-  const deck = state.fcDeck;
-  const cur = deck[state.fcIndex];
-  const isLessonScoped = state.fcFilter.startsWith('lesson:');
-  const scopedCode = isLessonScoped ? getLesson(state.fcFilter.slice(7)).code : null;
-
-  const filters = [
-    { id: 'all', label: `Все (${FLASHCARDS.length})` },
-    { id: 'part-1', label: 'Часть I' },
-    { id: 'part-2', label: 'Часть II' },
-    { id: 'review', label: `Повторить (${FLASHCARDS.length - state.knownCards.size})` },
-  ];
-  if (isLessonScoped) {
-    filters.push({ id: state.fcFilter, label: `Lesson ${scopedCode}` });
-  }
-
-  main.innerHTML = `
-    <article class="page-wrap">
-      <header class="doc-header">
-        <span class="eyebrow">Режим запоминания · Активное повторение</span>
-        <h1 class="doc-title">Карточки по курсу</h1>
-        <p class="doc-lead">Ключевые определения, формулы и частые экзаменационные различия. Пробел — перевернуть, стрелки ← / → — переключить.</p>
-      </header>
-
-      <div class="toolbar-row">
+      <div class="tracker-toolbar">
         <div class="seg-control">
-          ${filters
-            .map(
-              (f) => `<button type="button" class="seg-btn${state.fcFilter === f.id ? ' is-active' : ''}" data-fc-filter="${f.id}">${f.label}</button>`
-            )
-            .join('')}
+          <button type="button" class="seg-btn${state.trackerFilter === 'all' ? ' is-active' : ''}" data-trk-filter="all">Все</button>
+          <button type="button" class="seg-btn${state.trackerFilter === 'empty' ? ' is-active' : ''}" data-trk-filter="empty">Пустые</button>
+          <button type="button" class="seg-btn${state.trackerFilter === 'filled' ? ' is-active' : ''}" data-trk-filter="filled">Заполненные</button>
+          <button type="button" class="seg-btn${state.trackerFilter === 'done' ? ' is-active' : ''}" data-trk-filter="done">Изученные</button>
         </div>
-        <button type="button" class="btn-ghost btn-xs" id="fc-shuffle">Перемешать</button>
+
+        <div class="inline-nav">
+          <button type="button" class="btn-ghost btn-xs" id="trk-expand-all">Развернуть все</button>
+          <button type="button" class="btn-ghost btn-xs" id="trk-collapse-all">Свернуть все</button>
+          <button type="button" class="btn-secondary btn-xs" id="trk-export-md">Экспорт .md</button>
+          <button type="button" class="btn-secondary btn-xs" id="trk-export-json">Бэкап .json</button>
+          <button type="button" class="btn-ghost btn-xs" id="trk-import-btn">Импорт</button>
+          <input type="file" id="trk-import-file" accept=".json" hidden />
+        </div>
       </div>
 
-      ${
-        cur
-          ? `
-        <div class="fc-stage">
-          <div class="lab-row-between">
-            <span class="mono-muted">Карточка ${state.fcIndex + 1} / ${deck.length}</span>
-            <button type="button" class="crumb-link mono-inline" data-open-lesson="${cur.lessonId}">Lesson ${getLesson(cur.lessonId).code} →</button>
-          </div>
-
-          <button type="button" class="flashcard${state.fcFlipped ? ' is-flipped' : ''}" id="fc-card" aria-pressed="${state.fcFlipped}">
-            <div class="fc-face fc-front">
-              <div class="fc-meta">
-                <span class="tag-chip">${escapeHtml(cur.tag)}</span>
-                <span class="mono-muted">${state.knownCards.has(cur.id) ? 'Знаю ✓' : 'Вопрос'}</span>
-              </div>
-              <div class="fc-content">${escapeHtml(cur.front)}</div>
-              <span class="fc-hint">Нажмите, чтобы показать ответ</span>
-            </div>
-            <div class="fc-face fc-back">
-              <div class="fc-meta">
-                <span class="tag-chip">${escapeHtml(cur.tag)}</span>
-                <span class="mono-muted">Ответ</span>
-              </div>
-              <div class="fc-content is-answer">${escapeHtml(cur.back)}</div>
-              <span class="fc-hint">Нажмите, чтобы вернуться к вопросу</span>
-            </div>
-          </button>
-
-          <div class="fc-controls">
-            <button type="button" class="btn-secondary" id="fc-prev" ${state.fcIndex === 0 ? 'disabled' : ''}>← Назад</button>
-            <div class="inline-nav">
-              <button type="button" class="btn-ghost${!state.knownCards.has(cur.id) ? ' is-active-ghost' : ''}" id="fc-again">Повторить</button>
-              <button type="button" class="btn-primary" id="fc-know">${state.knownCards.has(cur.id) ? 'Знаю ✓' : 'Отметить «Знаю»'}</button>
-            </div>
-            <button type="button" class="btn-secondary" id="fc-next" ${state.fcIndex === deck.length - 1 ? 'disabled' : ''}>Дальше →</button>
-          </div>
-        </div>
-      `
-          : `
-        <div class="empty-box">
-          <p>Все карточки в этой выборке отмечены как изученные.</p>
-          <button type="button" class="btn-secondary" id="fc-reset-known">Сбросить прогресс карточек</button>
-        </div>
-      `
-      }
+      <div class="tracker-tree" id="tracker-tree">
+        ${
+          partsHtml.trim()
+            ? partsHtml
+            : `<div class="empty-box"><p>В этом фильтре пока нет узлов.</p></div>`
+        }
+      </div>
     </article>
   `;
 
-  main.querySelectorAll('[data-fc-filter]').forEach((b) =>
+  // Auto-size all textareas and bind live saving
+  main.querySelectorAll('[data-note-node]').forEach((ta) => {
+    autoResizeTextarea(ta);
+    ta.addEventListener('input', () => {
+      const id = ta.dataset.noteNode;
+      state.notes[id] = ta.value;
+      saveObj(STORAGE_KEYS.notes, state.notes);
+      autoResizeTextarea(ta);
+      const li = ta.closest('.tree-node');
+      if (li) li.classList.toggle('is-filled', ta.value.trim().length > 0);
+      updateProgressIndicators();
+    });
+  });
+
+  // Bind node checkboxes
+  main.querySelectorAll('[data-check-node]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = cb.dataset.checkNode;
+      if (cb.checked) state.checked.add(id);
+      else state.checked.delete(id);
+      saveSet(STORAGE_KEYS.checked, state.checked);
+      const li = cb.closest('.tree-node');
+      if (li) li.classList.toggle('is-done', cb.checked);
+      updateProgressIndicators();
+    });
+  });
+
+  // Bind filters
+  main.querySelectorAll('[data-trk-filter]').forEach((b) =>
     b.addEventListener('click', () => {
-      state.fcFilter = b.dataset.fcFilter;
-      rebuildFlashcardDeck();
-      renderFlashcards(main);
+      state.trackerFilter = b.dataset.trkFilter;
+      renderTracker(main);
     })
   );
 
-  main.querySelector('#fc-shuffle').addEventListener('click', () => {
-    for (let i = state.fcDeck.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [state.fcDeck[i], state.fcDeck[j]] = [state.fcDeck[j], state.fcDeck[i]];
-    }
-    state.fcIndex = 0;
-    state.fcFlipped = false;
-    renderFlashcards(main);
+  // Expand / collapse all
+  main.querySelector('#trk-expand-all').addEventListener('click', () => {
+    main.querySelectorAll('.tracker-tree details').forEach((d) => (d.open = true));
+    main.querySelectorAll('[data-note-node]').forEach(autoResizeTextarea);
+  });
+  main.querySelector('#trk-collapse-all').addEventListener('click', () => {
+    main.querySelectorAll('.tree-lesson, .tree-group, .tree-subgroup').forEach((d) => (d.open = false));
   });
 
-  if (cur) {
-    main.querySelector('[data-open-lesson]').addEventListener('click', () => navigate('lesson', cur.lessonId));
-    main.querySelector('#fc-card').addEventListener('click', () => {
-      state.fcFlipped = !state.fcFlipped;
-      renderFlashcards(main);
-    });
-    main.querySelector('#fc-prev').addEventListener('click', () => {
-      if (state.fcIndex > 0) {
-        state.fcIndex--;
-        state.fcFlipped = false;
-        renderFlashcards(main);
+  // Export & Import
+  main.querySelector('#trk-export-md').addEventListener('click', exportTrackerMarkdown);
+  main.querySelector('#trk-export-json').addEventListener('click', exportTrackerJson);
+  const fileIn = main.querySelector('#trk-import-file');
+  main.querySelector('#trk-import-btn').addEventListener('click', () => fileIn.click());
+  fileIn.addEventListener('change', () => {
+    const file = fileIn.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (parsed.notes && typeof parsed.notes === 'object') {
+          state.notes = { ...state.notes, ...parsed.notes };
+          saveObj(STORAGE_KEYS.notes, state.notes);
+        }
+        if (Array.isArray(parsed.checked)) {
+          parsed.checked.forEach((id) => state.checked.add(id));
+          saveSet(STORAGE_KEYS.checked, state.checked);
+        }
+        renderAll();
+      } catch {
+        alert('Не удалось прочитать JSON-файл бэкапа.');
       }
-    });
-    main.querySelector('#fc-next').addEventListener('click', () => {
-      if (state.fcIndex < state.fcDeck.length - 1) {
-        state.fcIndex++;
-        state.fcFlipped = false;
-        renderFlashcards(main);
-      }
-    });
-    main.querySelector('#fc-know').addEventListener('click', () => {
-      state.knownCards.add(cur.id);
-      saveSet(STORAGE_KEYS.knownCards, state.knownCards);
-      if (state.fcFilter === 'review') {
-        rebuildFlashcardDeck();
-      } else if (state.fcIndex < state.fcDeck.length - 1) {
-        state.fcIndex++;
-        state.fcFlipped = false;
-      }
-      renderFlashcards(main);
-    });
-    main.querySelector('#fc-again').addEventListener('click', () => {
-      state.knownCards.delete(cur.id);
-      saveSet(STORAGE_KEYS.knownCards, state.knownCards);
-      if (state.fcIndex < state.fcDeck.length - 1) {
-        state.fcIndex++;
-        state.fcFlipped = false;
-      }
-      renderFlashcards(main);
-    });
-  } else {
-    const resetBtn = main.querySelector('#fc-reset-known');
-    if (resetBtn) {
-      resetBtn.addEventListener('click', () => {
-        state.knownCards.clear();
-        saveSet(STORAGE_KEYS.knownCards, state.knownCards);
-        rebuildFlashcardDeck();
-        renderFlashcards(main);
-      });
-    }
-  }
+    };
+    reader.readAsText(file);
+  });
 }
 
-// 4. Exam Variants Page (Variant 0 + Variants 1, 2, 3)
+// ==========================================================================
+// 2. Exam Variants View (Variant 0 + Variants 1, 2, 3)
+// ==========================================================================
+
 function renderExamQuestionCard(q, picked) {
   const hasAnswered = picked !== undefined;
   const isRight = hasAnswered && picked === q.correct;
-  const lessonCode = getLesson(q.lessonId).code;
+  const lessonCode = getLessonCode(q.lessonId);
   const correctLetter = String.fromCharCode(65 + q.correct);
 
   return `
@@ -734,7 +665,7 @@ function renderExamQuestionCard(q, picked) {
         <span class="mono-inline exam-q-num">${String(q.num).padStart(2, '0')} / ${EXAM_META.mcqCount}</span>
         <div class="exam-q-meta">
           ${q.slide ? `<span class="mono-muted">${escapeHtml(q.slide)}</span>` : ''}
-          <button type="button" class="crumb-link mono-inline" data-open-lesson="${q.lessonId}">Lesson ${lessonCode} →</button>
+          <button type="button" class="crumb-link mono-inline" data-open-lesson="${normalizeLessonId(q.lessonId)}">Lesson ${lessonCode} →</button>
         </div>
       </div>
 
@@ -814,7 +745,7 @@ function renderExam(main) {
               <span class="mono-inline exam-q-num">Q${String(w.num).padStart(2, '0')}</span>
               <div class="exam-q-meta">
                 ${w.slide ? `<span class="mono-muted">${escapeHtml(w.slide)}</span>` : ''}
-                <button type="button" class="crumb-link mono-inline" data-open-lesson="${w.lessonId}">Lesson ${getLesson(w.lessonId).code} →</button>
+                <button type="button" class="crumb-link mono-inline" data-open-lesson="${normalizeLessonId(w.lessonId)}">Lesson ${getLessonCode(w.lessonId)} →</button>
               </div>
             </div>
             <h3 class="exam-q-title">${escapeHtml(w.question)}</h3>
@@ -943,7 +874,6 @@ function renderExam(main) {
     </article>
   `;
 
-  // Bind variant switcher
   main.querySelectorAll('[data-select-variant]').forEach((b) =>
     b.addEventListener('click', () => {
       state.examVariantId = b.dataset.selectVariant;
@@ -953,7 +883,6 @@ function renderExam(main) {
     })
   );
 
-  // Bind section switcher (MCQ / Writing)
   main.querySelectorAll('[data-exam-section]').forEach((b) =>
     b.addEventListener('click', () => {
       state.examSection = b.dataset.examSection;
@@ -961,7 +890,6 @@ function renderExam(main) {
     })
   );
 
-  // Bind layout switcher (List / Single)
   main.querySelectorAll('[data-exam-layout]').forEach((b) =>
     b.addEventListener('click', () => {
       state.examLayout = b.dataset.examLayout;
@@ -969,7 +897,6 @@ function renderExam(main) {
     })
   );
 
-  // Bind filter switcher
   main.querySelectorAll('[data-exam-filter]').forEach((b) =>
     b.addEventListener('click', () => {
       state.examFilter = b.dataset.examFilter;
@@ -977,7 +904,6 @@ function renderExam(main) {
     })
   );
 
-  // Bind reset variant
   const resetBtn = main.querySelector('#exam-reset');
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
@@ -989,7 +915,6 @@ function renderExam(main) {
     });
   }
 
-  // Bind single-question nav
   const prevBtn = main.querySelector('#ex-prev');
   if (prevBtn) {
     prevBtn.addEventListener('click', () => {
@@ -1015,12 +940,10 @@ function renderExam(main) {
     })
   );
 
-  // Bind lesson links
   main.querySelectorAll('[data-open-lesson]').forEach((b) =>
-    b.addEventListener('click', () => navigate('lesson', b.dataset.openLesson))
+    b.addEventListener('click', () => navigate('tracker', b.dataset.openLesson, false))
   );
 
-  // Bind instant answer click (in-place update in list mode so scroll never jumps!)
   bindExamOptionHandlers(main, variant);
 }
 
@@ -1040,7 +963,6 @@ function bindExamOptionHandlers(root, variant) {
         return;
       }
 
-      // Smooth in-place card replacement in list mode (zero scroll jump)
       const q = variant.mcq.find((item) => item.id === qId);
       const cardEl = root.querySelector(`[data-q-card="${qId}"]`);
       if (q && cardEl) {
@@ -1049,11 +971,10 @@ function bindExamOptionHandlers(root, variant) {
         const newCard = wrapper.firstElementChild;
         cardEl.replaceWith(newCard);
         newCard.querySelectorAll('[data-open-lesson]').forEach((b) =>
-          b.addEventListener('click', () => navigate('lesson', b.dataset.openLesson))
+          b.addEventListener('click', () => navigate('tracker', b.dataset.openLesson, false))
         );
       }
 
-      // Live-update score strip & variant card badge without re-rendering full list
       const st = computeVariantStats(variant);
       const elAns = document.getElementById('ex-stat-answered');
       const elCor = document.getElementById('ex-stat-correct');
@@ -1077,116 +998,9 @@ function bindExamOptionHandlers(root, variant) {
   });
 }
 
-// 5. Glossary & Formulas Page
-function renderGlossary(main) {
-  const categories = ['all', ...new Set(GLOSSARY_ITEMS.map((g) => g.category))];
-  const q = state.glossaryQuery.trim().toLowerCase();
-  const filtered = GLOSSARY_ITEMS.filter((item) => {
-    const matchCat = state.glossaryCategory === 'all' || item.category === state.glossaryCategory;
-    const matchText =
-      !q ||
-      item.term.toLowerCase().includes(q) ||
-      item.def.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q);
-    return matchCat && matchText;
-  });
-
-  main.innerHTML = `
-    <article class="page-wrap">
-      <header class="doc-header">
-        <span class="eyebrow">Справочник · Шпаргалка</span>
-        <h1 class="doc-title">Глоссарий и формулы</h1>
-        <p class="doc-lead">Быстрый справочник ключевых понятий, аббревиатур и формул курса с переходом к исходной лекции.</p>
-      </header>
-
-      <div class="glossary-controls">
-        <input type="search" class="text-input" id="glossary-search" placeholder="Фильтр по термину или формуле (например, MTBF, MCP, SAST)..." value="${escapeHtml(state.glossaryQuery)}" />
-        <div class="seg-control">
-          ${categories
-            .map(
-              (c) => `<button type="button" class="seg-btn${state.glossaryCategory === c ? ' is-active' : ''}" data-g-cat="${escapeHtml(c)}">${c === 'all' ? 'Все' : escapeHtml(c)}</button>`
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <div class="glossary-list">
-        ${
-          filtered.length
-            ? filtered
-                .map(
-                  (item) => `
-            <div class="glossary-row">
-              <div class="glossary-term-col">
-                <strong class="glossary-term">${escapeHtml(item.term)}</strong>
-                <div class="glossary-meta">
-                  <span class="tag-chip">${escapeHtml(item.category)}</span>
-                  <button type="button" class="crumb-link mono-inline" data-open-lesson="${item.lessonId}">Lesson ${getLesson(item.lessonId).code}</button>
-                </div>
-              </div>
-              <p class="glossary-def">${escapeHtml(item.def)}</p>
-            </div>
-          `
-                )
-                .join('')
-            : `<div class="empty-box"><p>Ничего не найдено по запросу «${escapeHtml(state.glossaryQuery)}».</p></div>`
-        }
-      </div>
-    </article>
-  `;
-
-  const input = main.querySelector('#glossary-search');
-  input.addEventListener('input', (e) => {
-    state.glossaryQuery = e.target.value;
-    const pos = e.target.selectionStart;
-    renderGlossary(main);
-    const nextInput = main.querySelector('#glossary-search');
-    nextInput.focus();
-    nextInput.setSelectionRange(pos, pos);
-  });
-
-  main.querySelectorAll('[data-g-cat]').forEach((b) =>
-    b.addEventListener('click', () => {
-      state.glossaryCategory = b.dataset.gCat;
-      renderGlossary(main);
-    })
-  );
-  main.querySelectorAll('[data-open-lesson]').forEach((b) =>
-    b.addEventListener('click', () => navigate('lesson', b.dataset.openLesson))
-  );
-}
-
-// Global Search Modal (Cmd/Ctrl + K)
-function buildSearchIndex() {
-  const records = [];
-  for (const l of LESSONS) {
-    records.push({
-      type: 'Урок',
-      lessonId: l.id,
-      code: l.code,
-      title: l.title,
-      snippet: l.summary,
-      searchBlob: `${l.code} ${l.title} ${l.shortTitle} ${l.summary} ${l.example} ${l.tags.join(' ')}`.toLowerCase(),
-    });
-    l.sections.forEach((sec, sIdx) => {
-      sec.items.forEach((it) => {
-        const subText = it.subitems ? ' ' + it.subitems.join(' ') : '';
-        records.push({
-          type: `Lesson ${l.code}`,
-          lessonId: l.id,
-          sectionIdx: sIdx,
-          code: l.code,
-          title: it.term,
-          snippet: it.text,
-          searchBlob: `${it.term} ${it.text}${subText} ${sec.title}`.toLowerCase(),
-        });
-      });
-    });
-  }
-  return records;
-}
-
-const SEARCH_INDEX = buildSearchIndex();
+// ==========================================================================
+// 3. Global Search Modal (Ctrl + K) across Tracker Nodes & User Notes
+// ==========================================================================
 
 function openSearch() {
   state.searchOpen = true;
@@ -1210,29 +1024,54 @@ function closeSearch() {
 function getSearchMatches() {
   const q = state.searchQuery.trim().toLowerCase();
   if (!q) {
-    return LESSONS.slice(0, 8).map((l) => ({
-      type: 'Урок',
+    return ALL_LESSONS.slice(0, 10).map((l) => ({
+      kind: 'lesson',
       lessonId: l.id,
-      code: l.code,
-      title: `${l.code} · ${l.title}`,
+      type: `Lesson ${l.code}`,
+      title: l.title,
       snippet: l.shortTitle,
     }));
   }
-  return SEARCH_INDEX.filter((r) => r.searchBlob.includes(q)).slice(0, 14);
+  const results = [];
+  for (const n of ALL_NODES) {
+    const userDef = state.notes[n.id] || '';
+    const blob = `${n.label} ${n.hint || ''} ${userDef} lesson ${n.lessonId}`.toLowerCase();
+    if (blob.includes(q)) {
+      results.push({
+        kind: 'node',
+        nodeId: n.id,
+        lessonId: n.lessonId,
+        type: `Lesson ${n.lessonId}`,
+        title: n.label,
+        snippet: userDef.trim() || n.hint || 'Определение ещё не заполнено',
+      });
+      if (results.length >= 16) break;
+    }
+  }
+  return results;
 }
 
 function selectSearchResult(rec) {
   closeSearch();
-  navigate('lesson', rec.lessonId, false);
-  if (typeof rec.sectionIdx === 'number') {
-    const sec = document.querySelector(`[data-section-index="${rec.sectionIdx}"]`);
-    if (sec) {
-      sec.open = true;
-      sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (state.view !== 'tracker' || state.trackerFilter !== 'all') {
+    state.trackerFilter = 'all';
+    navigate('tracker', rec.lessonId, false);
+  }
+  if (rec.kind === 'node') {
+    const li = document.querySelector(`[data-node-id="${rec.nodeId}"]`);
+    if (li) {
+      let cur = li.parentElement;
+      while (cur) {
+        if (cur.tagName === 'DETAILS') cur.open = true;
+        cur = cur.parentElement;
+      }
+      li.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const ta = li.querySelector('[data-note-node]');
+      if (ta) setTimeout(() => ta.focus(), 150);
       return;
     }
   }
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  jumpToTrackerLesson(rec.lessonId);
 }
 
 function renderSearchResults() {
@@ -1267,14 +1106,6 @@ function renderSearchResults() {
   });
 }
 
-function plural(n, one, two, five) {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return one;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return two;
-  return five;
-}
-
 function renderAll() {
   renderTopTabs();
   renderSidebar();
@@ -1290,17 +1121,12 @@ function bindEvents() {
   document.getElementById('sidebar-backdrop').addEventListener('click', closeSidebar);
   document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
   document.getElementById('search-trigger').addEventListener('click', openSearch);
-  document.getElementById('brand-home').addEventListener('click', () => navigate('overview'));
+  document.getElementById('brand-home').addEventListener('click', () => navigate('tracker'));
 
   document.querySelectorAll('[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const m = btn.dataset.mode;
-      if (m === 'reader') navigate('overview');
-      else navigate(m);
-    });
+    btn.addEventListener('click', () => navigate(btn.dataset.mode));
   });
 
-  // Search modal events
   const searchModal = document.getElementById('search-modal');
   const searchInput = document.getElementById('search-input');
   searchModal.addEventListener('click', (e) => {
@@ -1313,7 +1139,6 @@ function bindEvents() {
     renderSearchResults();
   });
 
-  // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -1343,24 +1168,6 @@ function bindEvents() {
 
     if (e.key === 'Escape' && state.sidebarOpen) {
       closeSidebar();
-      return;
-    }
-
-    // Flashcards keyboard shortcuts
-    if (state.view === 'flashcards' && document.activeElement?.tagName !== 'INPUT') {
-      if (e.code === 'Space') {
-        e.preventDefault();
-        state.fcFlipped = !state.fcFlipped;
-        renderMain();
-      } else if (e.key === 'ArrowRight' && state.fcIndex < state.fcDeck.length - 1) {
-        state.fcIndex++;
-        state.fcFlipped = false;
-        renderMain();
-      } else if (e.key === 'ArrowLeft' && state.fcIndex > 0) {
-        state.fcIndex--;
-        state.fcFlipped = false;
-        renderMain();
-      }
     }
   });
 
@@ -1375,3 +1182,6 @@ initTheme();
 parseHash();
 bindEvents();
 renderAll();
+if (state.view === 'tracker' && state.activeLessonId) {
+  setTimeout(() => jumpToTrackerLesson(state.activeLessonId), 50);
+}
